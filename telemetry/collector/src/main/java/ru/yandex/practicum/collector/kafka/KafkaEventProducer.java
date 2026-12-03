@@ -20,21 +20,21 @@ public class KafkaEventProducer {
     private final KafkaTemplate<String, SpecificRecordBase> kafkaTemplate;
     private final KafkaTopicProperties topics;
 
-    public void send(SensorEventAvro event) {
-        send(topics.sensors(), event.getHubId(), event);
+    public CompletableFuture<Void> send(SensorEventAvro event) {
+        return send(topics.sensors(), event.getHubId(), event);
     }
 
-    public void send(HubEventAvro event) {
-        send(topics.hubs(), event.getHubId(), event);
+    public CompletableFuture<Void> send(HubEventAvro event) {
+        return send(topics.hubs(), event.getHubId(), event);
     }
 
-    private void send(String topic, String key, SpecificRecordBase event) {
+    private CompletableFuture<Void> send(String topic, String key, SpecificRecordBase event) {
         log.info("Отправка события в топик {} с ключом {}", topic, key);
         CompletableFuture<SendResult<String, SpecificRecordBase>> future = kafkaTemplate.send(topic, key, event);
         if (future == null) {
-            return;
+            return CompletableFuture.completedFuture(null);
         }
-        future.whenComplete((result, exception) -> {
+        return future.whenComplete((result, exception) -> {
             if (exception != null) {
                 log.error("Не удалось отправить событие в топик {}", topic, exception);
             } else if (result != null && result.getRecordMetadata() != null) {
@@ -43,6 +43,6 @@ public class KafkaEventProducer {
                         result.getRecordMetadata().partition(),
                         result.getRecordMetadata().offset());
             }
-        });
+        }).thenApply(result -> null);
     }
 }
