@@ -24,12 +24,11 @@ import java.util.Properties;
 @Component
 public class SnapshotProcessor {
 
-    private static final Duration POLL_TIMEOUT = Duration.ofMillis(1000);
-
     private final SnapshotService snapshots;
     private final String bootstrapServers;
     private final String topic;
     private final String groupId;
+    private final Duration pollTimeout;
 
     private volatile boolean running = true;
     private volatile KafkaConsumer<String, SensorsSnapshotAvro> consumer;
@@ -37,11 +36,13 @@ public class SnapshotProcessor {
     public SnapshotProcessor(SnapshotService snapshots,
                              @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers,
                              @Value("${analyzer.kafka.snapshots-topic}") String topic,
-                             @Value("${analyzer.kafka.snapshots-group}") String groupId) {
+                             @Value("${analyzer.kafka.snapshots-group}") String groupId,
+                             @Value("${analyzer.kafka.poll-timeout}") Duration pollTimeout) {
         this.snapshots = snapshots;
         this.bootstrapServers = bootstrapServers;
         this.topic = topic;
         this.groupId = groupId;
+        this.pollTimeout = pollTimeout;
     }
 
     public void start() {
@@ -50,7 +51,7 @@ public class SnapshotProcessor {
         try {
             kafkaConsumer.subscribe(List.of(topic));
             while (running) {
-                ConsumerRecords<String, SensorsSnapshotAvro> records = kafkaConsumer.poll(POLL_TIMEOUT);
+                ConsumerRecords<String, SensorsSnapshotAvro> records = kafkaConsumer.poll(pollTimeout);
                 for (ConsumerRecord<String, SensorsSnapshotAvro> record : records) {
                     if (!process(kafkaConsumer, record)) {
                         break;
@@ -94,7 +95,7 @@ public class SnapshotProcessor {
 
     private void pause() {
         try {
-            Thread.sleep(POLL_TIMEOUT);
+            Thread.sleep(pollTimeout);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             running = false;

@@ -24,12 +24,11 @@ import java.util.Properties;
 @Component
 public class HubEventProcessor implements Runnable {
 
-    private static final Duration POLL_TIMEOUT = Duration.ofMillis(1000);
-
     private final HubEventService hubEvents;
     private final String bootstrapServers;
     private final String topic;
     private final String groupId;
+    private final Duration pollTimeout;
 
     private volatile boolean running = true;
     private volatile KafkaConsumer<String, HubEventAvro> consumer;
@@ -37,11 +36,13 @@ public class HubEventProcessor implements Runnable {
     public HubEventProcessor(HubEventService hubEvents,
                              @Value("${spring.kafka.bootstrap-servers}") String bootstrapServers,
                              @Value("${analyzer.kafka.hubs-topic}") String topic,
-                             @Value("${analyzer.kafka.hubs-group}") String groupId) {
+                             @Value("${analyzer.kafka.hubs-group}") String groupId,
+                             @Value("${analyzer.kafka.poll-timeout}") Duration pollTimeout) {
         this.hubEvents = hubEvents;
         this.bootstrapServers = bootstrapServers;
         this.topic = topic;
         this.groupId = groupId;
+        this.pollTimeout = pollTimeout;
     }
 
     @Override
@@ -51,7 +52,7 @@ public class HubEventProcessor implements Runnable {
         try {
             kafkaConsumer.subscribe(List.of(topic));
             while (running) {
-                ConsumerRecords<String, HubEventAvro> records = kafkaConsumer.poll(POLL_TIMEOUT);
+                ConsumerRecords<String, HubEventAvro> records = kafkaConsumer.poll(pollTimeout);
                 for (ConsumerRecord<String, HubEventAvro> record : records) {
                     TopicPartition partition = new TopicPartition(record.topic(), record.partition());
                     try {
@@ -88,7 +89,7 @@ public class HubEventProcessor implements Runnable {
 
     private void pause() {
         try {
-            Thread.sleep(POLL_TIMEOUT);
+            Thread.sleep(pollTimeout);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             running = false;
