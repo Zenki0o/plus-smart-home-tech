@@ -1,6 +1,10 @@
 server:
   port: 8080
 
+grpc:
+  server:
+    port: ${GRPC_SERVER_PORT:59091}
+
 spring:
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
@@ -9,6 +13,10 @@ spring:
       value-serializer: ru.yandex.practicum.kafka.serializer.GeneralAvroSerializer
       acks: all
       client-id: collector
+      properties:
+        max.block.ms: 5000
+        delivery.timeout.ms: 20000
+        request.timeout.ms: 10000
 
 collector:
   kafka:
