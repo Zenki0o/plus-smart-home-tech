@@ -19,6 +19,7 @@ analyzer:
     hubs-group: ${KAFKA_ANALYZER_HUBS_GROUP:telemetry-analyzer-hubs}
     snapshots-topic: telemetry.snapshots.v1
     snapshots-group: ${KAFKA_ANALYZER_SNAPSHOTS_GROUP:telemetry-analyzer-snapshots}
+    poll-timeout: 1s
 
 grpc:
   client:
