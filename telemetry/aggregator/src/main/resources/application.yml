@@ -1,18 +1,5 @@
 spring:
-  kafka:
-    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    producer:
-      acks: all
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: ru.yandex.practicum.kafka.serializer.GeneralAvroSerializer
-      properties:
-        max.block.ms: 5000
-        delivery.timeout.ms: 20000
-        request.timeout.ms: 10000
-
-aggregator:
-  kafka:
-    sensors-topic: telemetry.sensors.v1
-    snapshots-topic: telemetry.snapshots.v1
-    group-id: ${KAFKA_AGGREGATOR_GROUP_ID:telemetry-aggregator}
-    client-id: aggregator
+  application:
+    name: aggregator
+  config:
+    import: configserver:http://localhost:8888
