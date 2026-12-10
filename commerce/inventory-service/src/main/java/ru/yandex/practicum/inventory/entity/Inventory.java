@@ -52,4 +52,11 @@ public class Inventory {
         }
         reservedQuantity += amount;
     }
+
+    public void release(int amount) {
+        if (amount > reservedQuantity) {
+            throw new IllegalArgumentException("Снимаемое количество превышает резерв товара: " + productId);
+        }
+        reservedQuantity -= amount;
+    }
 }

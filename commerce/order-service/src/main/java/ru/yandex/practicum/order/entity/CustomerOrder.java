@@ -36,7 +36,7 @@ public class CustomerOrder {
     private String customerEmail;
 
     @Column(nullable = false)
-    private String status = "CREATED";
+    private String status = "CONFIRMED";
 
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal totalPrice;
