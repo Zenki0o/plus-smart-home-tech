@@ -2,21 +2,35 @@ package ru.yandex.practicum.order;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import feign.FeignException;
+import feign.Request;
+import feign.RequestTemplate;
+import feign.Response;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import ru.yandex.practicum.order.client.InventoryClient;
+import ru.yandex.practicum.order.client.InventoryClient.StockRequest;
+import ru.yandex.practicum.order.client.ProductClient;
 import ru.yandex.practicum.order.dto.CreateOrderRequest;
 import ru.yandex.practicum.order.dto.OrderItemRequest;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
@@ -31,14 +45,26 @@ class OrderServiceAcceptanceTest {
     @Autowired
     private ObjectMapper json;
 
+    @MockBean
+    private ProductClient catalog;
+
+    @MockBean
+    private InventoryClient inventory;
+
     @Test
     void shouldCreateOrderStoreProductSnapshotAndFindOrderByIdAndEmail() throws Exception {
+        when(catalog.get(1L)).thenReturn(new ProductClient.Product("Acceptance Smart Lamp", new BigDecimal("3490.00"), true));
+        when(catalog.get(2L)).thenReturn(new ProductClient.Product("Acceptance Smart Plug", new BigDecimal("1290.00"), true));
+        when(inventory.reserve(new StockRequest(1L, 2))).thenReturn(new InventoryClient.Result(true));
+        when(inventory.reserve(new StockRequest(2L, 1))).thenReturn(new InventoryClient.Result(true));
+
         CreateOrderRequest request = new CreateOrderRequest(
                 "Acceptance Buyer",
                 "acceptance-buyer@example.com",
                 List.of(
-                        new OrderItemRequest(1L, "Acceptance Smart Lamp", 2, new BigDecimal("3490.00")),
-                        new OrderItemRequest(2L, "Acceptance Smart Plug", 1, new BigDecimal("1290.00"))
+                        new OrderItemRequest(1L, 1),
+                        new OrderItemRequest(1L, 1),
+                        new OrderItemRequest(2L, 1)
                 )
         );
 
@@ -47,23 +73,29 @@ class OrderServiceAcceptanceTest {
         assertThat(status(createResponse))
                 .as("POST /api/orders должен создавать заказ и возвращать HTTP 201 Created")
                 .isEqualTo(201);
+        verify(catalog, times(1)).get(1L);
+        verify(catalog, times(1)).get(2L);
+        verify(inventory).reserve(new StockRequest(1L, 2));
+        verify(inventory).reserve(new StockRequest(2L, 1));
         Map<String, Object> created = readMap(createResponse);
         Long orderId = asLong(created.get("id"));
         assertThat(orderId)
                 .as("Созданный заказ должен содержать поле id")
                 .isNotNull();
         assertThat(created.get("status"))
-                .as("На текущем этапе новый заказ должен сохраняться в статусе CREATED")
-                .isEqualTo("CREATED");
+                .as("Новый заказ должен сохраняться в статусе CONFIRMED")
+                .isEqualTo("CONFIRMED");
         assertThat(asDecimal(created.get("totalPrice")))
-                .as("order-service должен сам рассчитывать totalPrice по снимку товаров из запроса")
+                .as("order-service должен сам рассчитывать totalPrice по данным каталога")
                 .isEqualByComparingTo("8270.00");
         assertThat((List<?>) created.get("items"))
                 .as("Заказ должен хранить позиции заказа")
-                .hasSize(2)
+                .hasSize(3)
                 .anySatisfy(item -> assertThat((Map<String, Object>) item)
-                        .as("Позиция заказа должна хранить снимок названия и цены товара из запроса")
-                        .containsEntry("productName", "Acceptance Smart Lamp"));
+                        .as("Позиция заказа должна хранить снимок названия и цены товара из каталога")
+                        .containsEntry("productName", "Acceptance Smart Lamp")
+                        .containsEntry("productId", 1)
+                        .containsEntry("quantity", 1));
 
         MvcResult byIdResponse = mvc.perform(get("/api/orders/{id}", orderId)).andReturn();
 
@@ -75,7 +107,7 @@ class OrderServiceAcceptanceTest {
                 .isEqualTo("acceptance-buyer@example.com");
 
         MvcResult byEmailResponse = mvc.perform(get("/api/orders/by-email")
-                .param("email", "acceptance-buyer@example.com"))
+                        .param("email", "acceptance-buyer@example.com"))
                 .andReturn();
 
         assertThat(status(byEmailResponse))
@@ -105,10 +137,66 @@ class OrderServiceAcceptanceTest {
                 .containsKeys("message", "validationErrors");
     }
 
+    @Test
+    void shouldRejectUnknownInactiveAndOutOfStockProducts() throws Exception {
+        when(catalog.get(9L)).thenThrow(feignStatus(404));
+        CreateOrderRequest missing = new CreateOrderRequest(
+                "Buyer", "missing-product@example.com", List.of(new OrderItemRequest(9L, 1)));
+
+        MvcResult missingResponse = postJson("/api/orders", missing);
+
+        assertThat(status(missingResponse)).isEqualTo(422);
+        assertThat(readMap(missingResponse).get("message").toString())
+                .contains("не найден")
+                .doesNotContain("Feign");
+        verify(inventory, never()).reserve(any());
+
+        when(catalog.get(8L)).thenReturn(new ProductClient.Product("Archived Lamp", BigDecimal.TEN, false));
+        CreateOrderRequest inactive = new CreateOrderRequest(
+                "Buyer", "inactive-product@example.com", List.of(new OrderItemRequest(8L, 1)));
+
+        MvcResult inactiveResponse = postJson("/api/orders", inactive);
+
+        assertThat(status(inactiveResponse)).isEqualTo(422);
+        assertThat(readMap(inactiveResponse).get("message").toString()).contains("снят с продажи");
+
+        when(catalog.get(7L)).thenReturn(new ProductClient.Product("Lamp", BigDecimal.TEN, true));
+        when(inventory.reserve(new StockRequest(7L, 5))).thenThrow(feignStatus(409));
+        CreateOrderRequest shortage = new CreateOrderRequest(
+                "Buyer", "shortage@example.com", List.of(new OrderItemRequest(7L, 5)));
+
+        MvcResult shortageResponse = postJson("/api/orders", shortage);
+
+        assertThat(status(shortageResponse)).isEqualTo(422);
+        assertThat(readMap(shortageResponse).get("message").toString()).contains("Недостаточно товара");
+    }
+
+    @Test
+    void shouldReleaseEarlierStockWhenLaterReservationFails() throws Exception {
+        ProductClient.Product product = new ProductClient.Product("Lamp", BigDecimal.TEN, true);
+        when(catalog.get(1L)).thenReturn(product);
+        when(catalog.get(2L)).thenReturn(product);
+        when(inventory.reserve(new StockRequest(1L, 2))).thenReturn(new InventoryClient.Result(true));
+        when(inventory.reserve(new StockRequest(2L, 1))).thenReturn(new InventoryClient.Result(false));
+        when(inventory.release(new StockRequest(1L, 2))).thenReturn(new InventoryClient.Result(true));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Buyer",
+                "rollback@example.com",
+                List.of(new OrderItemRequest(1L, 2), new OrderItemRequest(2L, 1))
+        );
+
+        assertThat(status(postJson("/api/orders", request))).isEqualTo(422);
+        verify(inventory).release(new StockRequest(1L, 2));
+        assertThat(readList(mvc.perform(get("/api/orders/by-email")
+                        .param("email", "rollback@example.com"))
+                .andReturn())).isEmpty();
+    }
+
     private MvcResult postJson(String url, Object body) throws Exception {
         return mvc.perform(post(url)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(json.writeValueAsString(body)))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(body)))
                 .andReturn();
     }
 
@@ -117,12 +205,12 @@ class OrderServiceAcceptanceTest {
     }
 
     private Map<String, Object> readMap(MvcResult result) throws Exception {
-        return json.readValue(result.getResponse().getContentAsString(), new TypeReference<>() {
+        return json.readValue(result.getResponse().getContentAsString(StandardCharsets.UTF_8), new TypeReference<>() {
         });
     }
 
     private List<Map<String, Object>> readList(MvcResult result) throws Exception {
-        return json.readValue(result.getResponse().getContentAsString(), new TypeReference<>() {
+        return json.readValue(result.getResponse().getContentAsString(StandardCharsets.UTF_8), new TypeReference<>() {
         });
     }
 
@@ -132,5 +220,24 @@ class OrderServiceAcceptanceTest {
 
     private static BigDecimal asDecimal(Object value) {
         return new BigDecimal(value.toString());
+    }
+
+    private static FeignException feignStatus(int status) {
+        Request request = Request.create(
+                Request.HttpMethod.GET,
+                "/test",
+                Map.of(),
+                null,
+                StandardCharsets.UTF_8,
+                new RequestTemplate());
+        return FeignException.errorStatus(
+                "test",
+                Response.builder()
+                        .status(status)
+                        .reason("error")
+                        .request(request)
+                        .headers(Map.of())
+                        .body(new byte[0])
+                        .build());
     }
 }
