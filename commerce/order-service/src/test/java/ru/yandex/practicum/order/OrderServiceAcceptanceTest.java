@@ -19,6 +19,8 @@ import ru.yandex.practicum.order.client.InventoryClient.StockRequest;
 import ru.yandex.practicum.order.client.ProductClient;
 import ru.yandex.practicum.order.dto.CreateOrderRequest;
 import ru.yandex.practicum.order.dto.OrderItemRequest;
+import ru.yandex.practicum.order.exception.InventoryServiceUnavailableException;
+import ru.yandex.practicum.order.exception.ProductServiceUnavailableException;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -191,6 +193,92 @@ class OrderServiceAcceptanceTest {
         assertThat(readList(mvc.perform(get("/api/orders/by-email")
                         .param("email", "rollback@example.com"))
                 .andReturn())).isEmpty();
+    }
+
+    @Test
+    void shouldSavePendingOrderWhenCatalogIsTechnicallyUnavailable() throws Exception {
+        when(catalog.get(5L)).thenThrow(feignStatus(503));
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Buyer",
+                "catalog-down@example.com",
+                List.of(new OrderItemRequest(5L, 2))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response)).isEqualTo(201);
+        Map<String, Object> created = readMap(response);
+        assertThat(created.get("status")).isEqualTo("PENDING_CONFIRMATION");
+        assertThat(created.get("statusDetails").toString()).contains("ручной проверки");
+        assertThat(asDecimal(created.get("totalPrice"))).isEqualByComparingTo("0");
+        assertThat((List<?>) created.get("items"))
+                .singleElement()
+                .satisfies(item -> assertThat((Map<String, Object>) item)
+                        .containsEntry("productName", "Товар #5 (ожидает проверки)")
+                        .containsEntry("productId", 5)
+                        .containsEntry("quantity", 2));
+        verify(inventory, never()).reserve(any());
+    }
+
+    @Test
+    void shouldSavePendingOrderWhenOpenCircuitBlocksCatalog() throws Exception {
+        when(catalog.get(6L)).thenThrow(new ProductServiceUnavailableException(6L, new IllegalStateException("circuit open")));
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Buyer",
+                "catalog-open@example.com",
+                List.of(new OrderItemRequest(6L, 1))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response)).isEqualTo(201);
+        assertThat(readMap(response).get("status")).isEqualTo("PENDING_CONFIRMATION");
+        verify(inventory, never()).reserve(any());
+    }
+
+    @Test
+    void shouldSavePendingOrderWhenWarehouseIsTechnicallyUnavailable() throws Exception {
+        when(catalog.get(4L)).thenReturn(new ProductClient.Product("Sensor", new BigDecimal("990.00"), true));
+        when(inventory.reserve(new StockRequest(4L, 1))).thenThrow(feignStatus(503));
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Buyer",
+                "warehouse-down@example.com",
+                List.of(new OrderItemRequest(4L, 1))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response)).isEqualTo(201);
+        Map<String, Object> created = readMap(response);
+        assertThat(created.get("status")).isEqualTo("PENDING_CONFIRMATION");
+        assertThat(created.get("statusDetails").toString()).contains("склад");
+        assertThat((List<?>) created.get("items"))
+                .singleElement()
+                .satisfies(item -> assertThat((Map<String, Object>) item)
+                        .containsEntry("productName", "Sensor"));
+    }
+
+    @Test
+    void shouldReleaseConfirmedStockAndSavePendingOrderWhenLaterReservationDegrades() throws Exception {
+        ProductClient.Product product = new ProductClient.Product("Lamp", BigDecimal.TEN, true);
+        when(catalog.get(1L)).thenReturn(product);
+        when(catalog.get(3L)).thenReturn(product);
+        when(inventory.reserve(new StockRequest(1L, 2))).thenReturn(new InventoryClient.Result(true));
+        when(inventory.reserve(new StockRequest(3L, 1)))
+                .thenThrow(new InventoryServiceUnavailableException(3L, new IllegalStateException("timeout")));
+        when(inventory.release(new StockRequest(1L, 2))).thenReturn(new InventoryClient.Result(true));
+
+        CreateOrderRequest request = new CreateOrderRequest(
+                "Buyer",
+                "partial-warehouse@example.com",
+                List.of(new OrderItemRequest(1L, 2), new OrderItemRequest(3L, 1))
+        );
+
+        MvcResult response = postJson("/api/orders", request);
+
+        assertThat(status(response)).isEqualTo(201);
+        assertThat(readMap(response).get("status")).isEqualTo("PENDING_CONFIRMATION");
+        verify(inventory).release(new StockRequest(1L, 2));
     }
 
     private MvcResult postJson(String url, Object body) throws Exception {

@@ -16,10 +16,13 @@ import ru.yandex.practicum.order.dto.OrderDto;
 import ru.yandex.practicum.order.dto.OrderItemDto;
 import ru.yandex.practicum.order.entity.CustomerOrder;
 import ru.yandex.practicum.order.entity.OrderItem;
+import ru.yandex.practicum.order.exception.InventoryServiceUnavailableException;
 import ru.yandex.practicum.order.exception.NotFoundException;
 import ru.yandex.practicum.order.exception.OrderProcessingException;
+import ru.yandex.practicum.order.exception.ProductServiceUnavailableException;
 import ru.yandex.practicum.order.repository.CustomerOrderRepository;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -56,37 +59,71 @@ public class OrderService {
         }
 
         Map<Long, Product> catalog = new HashMap<>();
+        String statusDetails = null;
         for (Long productId : quantities.keySet()) {
-            catalog.put(productId, findActiveProduct(productId));
+            try {
+                catalog.put(productId, findActiveProduct(productId));
+            } catch (ProductServiceUnavailableException failure) {
+                log.warn("Каталог недоступен для товара {}", productId, failure);
+                statusDetails = "Заказ требует ручной проверки: каталог временно недоступен";
+            }
         }
 
         List<OrderItem> items = request.items().stream()
-                .map(item -> {
-                    Product product = catalog.get(item.productId());
-                    return new OrderItem(item.productId(), product.name(), item.quantity(), product.price());
-                })
+                .map(item -> toItem(item.productId(), item.quantity(), catalog.get(item.productId())))
                 .toList();
 
         List<StockRequest> reserved = new ArrayList<>();
         try {
-            for (Map.Entry<Long, Integer> entry : quantities.entrySet()) {
-                StockRequest stock = new StockRequest(entry.getKey(), entry.getValue());
-                reserve(stock);
-                reserved.add(stock);
+            if (statusDetails == null) {
+                try {
+                    for (Map.Entry<Long, Integer> entry : quantities.entrySet()) {
+                        StockRequest stock = new StockRequest(entry.getKey(), entry.getValue());
+                        reserve(stock);
+                        reserved.add(stock);
+                    }
+                } catch (InventoryServiceUnavailableException failure) {
+                    log.warn("Склад недоступен, заказ будет сохранён для ручной проверки", failure);
+                    compensate(reserved, failure);
+                    reserved.clear();
+                    statusDetails = "Заказ требует ручной проверки: склад временно недоступен";
+                }
             }
-            return transaction.execute(status -> toDto(repository.save(
-                    new CustomerOrder(request.customerName(), request.customerEmail(), items))));
+            String orderStatus = statusDetails == null ? "CONFIRMED" : "PENDING_CONFIRMATION";
+            CustomerOrder order = new CustomerOrder(
+                    request.customerName(),
+                    request.customerEmail(),
+                    items,
+                    orderStatus,
+                    statusDetails);
+            return transaction.execute(status -> toDto(repository.save(order)));
         } catch (RuntimeException failure) {
             compensate(reserved, failure);
             throw failure;
         }
     }
 
+    private static OrderItem toItem(Long productId, int quantity, Product product) {
+        if (product == null) {
+            return new OrderItem(
+                    productId,
+                    "Товар #" + productId + " (ожидает проверки)",
+                    quantity,
+                    BigDecimal.ZERO);
+        }
+        return new OrderItem(productId, product.name(), quantity, product.price());
+    }
+
     private Product findActiveProduct(Long productId) {
         Product product;
         try {
             product = products.get(productId);
+        } catch (ProductServiceUnavailableException unavailable) {
+            throw unavailable;
         } catch (FeignException failure) {
+            if (isTechnical(failure)) {
+                throw new ProductServiceUnavailableException(productId, failure);
+            }
             String message = failure.status() == 404
                     ? "Товар не найден: " + productId
                     : "Не удалось получить данные о товаре: " + productId;
@@ -104,7 +141,12 @@ public class OrderService {
             if (result == null || !result.success()) {
                 throw new OrderProcessingException("Не удалось зарезервировать товар: " + stock.productId());
             }
+        } catch (InventoryServiceUnavailableException unavailable) {
+            throw unavailable;
         } catch (FeignException failure) {
+            if (isTechnical(failure)) {
+                throw new InventoryServiceUnavailableException(stock.productId(), failure);
+            }
             String message = switch (failure.status()) {
                 case 404 -> "Складская запись не найдена: ";
                 case 409 -> "Недостаточно товара: ";
@@ -112,6 +154,11 @@ public class OrderService {
             };
             throw new OrderProcessingException(message + stock.productId(), failure);
         }
+    }
+
+    private static boolean isTechnical(FeignException failure) {
+        int status = failure.status();
+        return status < 0 || status >= 500;
     }
 
     private void compensate(List<StockRequest> reserved, RuntimeException original) {
@@ -165,7 +212,7 @@ public class OrderService {
                 order.getCustomerEmail(),
                 order.getStatus(),
                 order.getTotalPrice(),
-                null,
+                order.getStatusDetails(),
                 order.getCreatedAt(),
                 items
         );

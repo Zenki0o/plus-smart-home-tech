@@ -12,6 +12,8 @@ spring:
       ddl-auto: update
   cloud:
     openfeign:
+      circuitbreaker:
+        enabled: true
       client:
         config:
           default:
@@ -21,6 +23,22 @@ spring:
             connectTimeout: 1000
             readTimeout: 2000
             loggerLevel: BASIC
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 5
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        ignore-exceptions:
+          - 'feign.FeignException$FeignClientException'
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 3s
 
 logging:
   level:
