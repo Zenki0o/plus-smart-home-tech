@@ -1,5 +1,6 @@
 package ru.yandex.practicum.order.client;
 
+import feign.FeignException.FeignClientException;
 import feign.RequestInterceptor;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.context.annotation.Bean;
@@ -13,6 +14,20 @@ import java.util.UUID;
 public class FeignConfiguration {
 
     static final String REQUEST_ID_HEADER = "X-Request-Id";
+
+    /**
+     * 4xx от соседнего сервиса — это бизнес-ответ. Его нельзя превращать в техническую деградацию,
+     * иначе fallback сохранит заказ, который склад или каталог уже отклонили.
+     */
+    static void checkBusinessError(Throwable cause) {
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (current instanceof FeignClientException rejection) {
+                throw rejection;
+            }
+            current = current.getCause();
+        }
+    }
 
     @Bean
     RequestInterceptor sourceServiceHeader() {
