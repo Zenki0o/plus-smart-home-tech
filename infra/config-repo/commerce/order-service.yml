@@ -11,6 +11,19 @@ spring:
     hibernate:
       ddl-auto: update
   cloud:
+    loadbalancer:
+      clients:
+        product-service:
+          retry:
+            max-retries-on-same-service-instance: 0
+            max-retries-on-next-service-instance: 1
+            retry-on-all-operations: false
+            retryable-exceptions:
+              - java.io.IOException
+        inventory-service:
+          retry:
+            max-retries-on-same-service-instance: 0
+            max-retries-on-next-service-instance: 0
     openfeign:
       circuitbreaker:
         enabled: true
