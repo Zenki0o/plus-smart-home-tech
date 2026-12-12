@@ -7,6 +7,8 @@ spring:
       discovery:
         locator:
           enabled: false
+      default-filters:
+        - RemoveRequestHeader=Authorization
       globalcors:
         add-to-simple-url-handler-mapping: true
         cors-configurations:
@@ -21,6 +23,33 @@ spring:
             allow-credentials: true
             max-age: 3600
       routes:
+        - id: product-service-openapi
+          uri: lb://product-service
+          predicates:
+            - Path=/v3/api-docs/product-service
+            - Method=GET
+          filters:
+            - SetPath=/v3/api-docs
+            - PreserveHostHeader
+
+        - id: inventory-service-openapi
+          uri: lb://inventory-service
+          predicates:
+            - Path=/v3/api-docs/inventory-service
+            - Method=GET
+          filters:
+            - SetPath=/v3/api-docs
+            - PreserveHostHeader
+
+        - id: order-service-openapi
+          uri: lb://order-service
+          predicates:
+            - Path=/v3/api-docs/order-service
+            - Method=GET
+          filters:
+            - SetPath=/v3/api-docs
+            - PreserveHostHeader
+
         - id: product-service-read
           uri: lb://product-service
           order: -1
@@ -75,3 +104,23 @@ spring:
           uri: lb://order-service
           predicates:
             - Path=/api/orders/**
+
+springdoc:
+  swagger-ui:
+    urls:
+      - name: product-service
+        url: /v3/api-docs/product-service
+      - name: inventory-service
+        url: /v3/api-docs/inventory-service
+      - name: order-service
+        url: /v3/api-docs/order-service
+
+app:
+  security:
+    users:
+      - username: ivan
+        password: ${GATEWAY_IVAN_PASSWORD:ivan}
+        roles: [USER]
+      - username: anna
+        password: ${GATEWAY_ANNA_PASSWORD:anna}
+        roles: [USER, ADMIN]
