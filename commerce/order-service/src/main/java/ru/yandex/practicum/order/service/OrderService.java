@@ -28,25 +28,27 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 @Service
 public class OrderService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderService.class);
 
-    private final CustomerOrderRepository repository;
-    private final ProductClient products;
-    private final InventoryClient inventory;
-    private final TransactionTemplate transaction;
+    private final CustomerOrderRepository customerOrderRepository;
+    private final ProductClient productClient;
+    private final InventoryClient inventoryClient;
+    private final TransactionTemplate transactionTemplate;
 
-    public OrderService(CustomerOrderRepository repository,
-                        ProductClient products,
-                        InventoryClient inventory,
-                        PlatformTransactionManager manager) {
-        this.repository = repository;
-        this.products = products;
-        this.inventory = inventory;
-        this.transaction = new TransactionTemplate(manager);
+    public OrderService(CustomerOrderRepository customerOrderRepository,
+                        ProductClient productClient,
+                        InventoryClient inventoryClient,
+                        PlatformTransactionManager transactionManager) {
+        this.customerOrderRepository = customerOrderRepository;
+        this.productClient = productClient;
+        this.inventoryClient = inventoryClient;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
     public OrderDto create(CreateOrderRequest request) {
@@ -60,12 +62,16 @@ public class OrderService {
 
         Map<Long, Product> catalog = new HashMap<>();
         String statusDetails = null;
-        for (Long productId : quantities.keySet()) {
-            try {
-                catalog.put(productId, findActiveProduct(productId));
-            } catch (ProductServiceUnavailableException failure) {
-                log.warn("Каталог недоступен для товара {}", productId, failure);
+        List<CompletableFuture<CatalogProduct>> loads = quantities.keySet().stream()
+                .map(productId -> CompletableFuture.supplyAsync(() -> loadProduct(productId)))
+                .toList();
+        for (CompletableFuture<CatalogProduct> load : loads) {
+            CatalogProduct result = join(load);
+            if (result.failure() != null) {
+                log.warn("Каталог недоступен для товара {}", result.productId(), result.failure());
                 statusDetails = "Заказ требует ручной проверки: каталог временно недоступен";
+            } else {
+                catalog.put(result.productId(), result.product());
             }
         }
 
@@ -96,7 +102,7 @@ public class OrderService {
                     items,
                     orderStatus,
                     statusDetails);
-            return transaction.execute(status -> toDto(repository.save(order)));
+            return transactionTemplate.execute(status -> toDto(customerOrderRepository.save(order)));
         } catch (RuntimeException failure) {
             compensate(reserved, failure);
             throw failure;
@@ -114,10 +120,29 @@ public class OrderService {
         return new OrderItem(productId, product.name(), quantity, product.price());
     }
 
+    private CatalogProduct loadProduct(Long productId) {
+        try {
+            return new CatalogProduct(productId, findActiveProduct(productId), null);
+        } catch (ProductServiceUnavailableException failure) {
+            return new CatalogProduct(productId, null, failure);
+        }
+    }
+
+    private static CatalogProduct join(CompletableFuture<CatalogProduct> load) {
+        try {
+            return load.join();
+        } catch (CompletionException failure) {
+            if (failure.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw failure;
+        }
+    }
+
     private Product findActiveProduct(Long productId) {
         Product product;
         try {
-            product = products.get(productId);
+            product = productClient.get(productId);
         } catch (ProductServiceUnavailableException unavailable) {
             throw unavailable;
         } catch (FeignException failure) {
@@ -137,7 +162,7 @@ public class OrderService {
 
     private void reserve(StockRequest stock) {
         try {
-            InventoryClient.Result result = inventory.reserve(stock);
+            InventoryClient.Result result = inventoryClient.reserve(stock);
             if (result == null || !result.success()) {
                 throw new OrderProcessingException("Не удалось зарезервировать товар: " + stock.productId());
             }
@@ -164,7 +189,7 @@ public class OrderService {
     private void compensate(List<StockRequest> reserved, RuntimeException original) {
         for (StockRequest stock : reserved.reversed()) {
             try {
-                InventoryClient.Result result = inventory.release(stock);
+                InventoryClient.Result result = inventoryClient.release(stock);
                 if (result == null || !result.success()) {
                     throw new IllegalStateException("Склад не подтвердил снятие резерва");
                 }
@@ -183,16 +208,16 @@ public class OrderService {
 
     @Transactional(readOnly = true)
     public List<OrderDto> list() {
-        return repository.findAll().stream().map(OrderService::toDto).toList();
+        return customerOrderRepository.findAll().stream().map(OrderService::toDto).toList();
     }
 
     @Transactional(readOnly = true)
     public List<OrderDto> byEmail(String email) {
-        return repository.findByCustomerEmailOrderById(email).stream().map(OrderService::toDto).toList();
+        return customerOrderRepository.findByCustomerEmailOrderById(email).stream().map(OrderService::toDto).toList();
     }
 
     private CustomerOrder require(Long id) {
-        return repository.findById(id)
+        return customerOrderRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Заказ не найден: " + id));
     }
 
@@ -216,5 +241,8 @@ public class OrderService {
                 order.getCreatedAt(),
                 items
         );
+    }
+
+    private record CatalogProduct(Long productId, Product product, ProductServiceUnavailableException failure) {
     }
 }
