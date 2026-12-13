@@ -1,0 +1,58 @@
+server:
+  port: 0
+
+spring:
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:postgresql://localhost:5432/order_db}
+    username: ${DB_USERNAME:dbuser}
+    password: ${DB_PASSWORD:12345}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: update
+  cloud:
+    loadbalancer:
+      clients:
+        product-service:
+          retry:
+            max-retries-on-same-service-instance: 0
+            max-retries-on-next-service-instance: 1
+            retry-on-all-operations: false
+            retryable-exceptions:
+              - java.io.IOException
+        inventory-service:
+          retry:
+            max-retries-on-same-service-instance: 0
+            max-retries-on-next-service-instance: 0
+    openfeign:
+      circuitbreaker:
+        enabled: true
+      client:
+        config:
+          default:
+            connectTimeout: 2000
+            readTimeout: 3000
+          inventory-service:
+            connectTimeout: 1000
+            readTimeout: 2000
+            loggerLevel: BASIC
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-size: 5
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        ignore-exceptions:
+          - 'feign.FeignException$FeignClientException'
+  timelimiter:
+    configs:
+      default:
+        timeout-duration: 3s
+
+logging:
+  level:
+    ru.yandex.practicum.order.client.InventoryClient: DEBUG

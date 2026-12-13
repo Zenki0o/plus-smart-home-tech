@@ -105,6 +105,39 @@ class InventoryServiceAcceptanceTest {
     }
 
     @Test
+    void shouldReleaseReservedQuantityOrRejectInvalidRelease() throws Exception {
+        long productId = 100_003L;
+        postJson("/api/inventory", new UpdateInventoryRequest(productId, 5));
+        postJson("/api/inventory/reserve", new ReserveRequest(productId, 3));
+
+        MvcResult releaseResponse = postJson("/api/inventory/release", new ReserveRequest(productId, 2));
+
+        assertThat(status(releaseResponse))
+                .as("POST /api/inventory/release должен снимать ранее созданный резерв")
+                .isEqualTo(200);
+        Map<String, Object> released = readMap(releaseResponse);
+        assertThat(released.get("success")).isEqualTo(true);
+        assertThat(asInt(released.get("availableQuantity")))
+                .as("После снятия части резерва доступное количество должно увеличиться")
+                .isEqualTo(4);
+
+        MvcResult tooMuch = postJson("/api/inventory/release", new ReserveRequest(productId, 5));
+
+        assertThat(status(tooMuch))
+                .as("POST /api/inventory/release должен возвращать HTTP 400, если резерва недостаточно")
+                .isEqualTo(400);
+        assertThat(readMap(tooMuch))
+                .as("Ответ ошибки должен содержать понятное сообщение")
+                .containsKey("message");
+
+        MvcResult missing = postJson("/api/inventory/release", new ReserveRequest(100_404L, 1));
+
+        assertThat(status(missing))
+                .as("POST /api/inventory/release должен возвращать HTTP 404, если складской записи нет")
+                .isEqualTo(404);
+    }
+
+    @Test
     void shouldReturnBadRequestForInvalidInventoryPayload() throws Exception {
         MvcResult response = postJson("/api/inventory", new UpdateInventoryRequest(null, -1));
 
